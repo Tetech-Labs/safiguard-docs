@@ -1,39 +1,36 @@
 # System Architecture Overview
 
-SafiGuard is a parametric micro-insurance platform built on Stellar/Soroban that provides automated crop and weather insurance for underserved agricultural communities.
+## Introduction and Platform Mission
 
-## High-Level Architecture
+SafiGuard is a parametric micro-insurance platform built on Stellar/Soroban that provides automated crop and weather insurance for smallholder farmers across Africa and Latin America. The platform's mission is to offer transparent, fast, and reliable financial protection against climate risks, removing the delays and overhead of traditional claim adjustment through automated on-chain execution.
+
+## High-Level System Architecture Diagram
 
 ```mermaid
-graph TB
-    subgraph Frontend
-        UI[React Web App]
-        FW[Freighter Wallet]
+graph TD
+    subgraph Frontend Application
+        UI[React Web Dashboard]
+        FW[Freighter Wallet Integration]
     end
 
-    subgraph Backend
-        API[Express API Server]
-        CRON[Cron Job Scheduler]
-        SMS[SMS Notification Service]
+    subgraph Off-Chain Services Layer
+        API[Backend API Server]
+        OA[Oracle Aggregator]
+        CRON[Cron Workers]
     end
 
-    subgraph "Data Sources"
+    subgraph External Data Sources
         OM[Open-Meteo API]
         CH[CHIRPS Satellite Data]
         NP[NASA POWER]
     end
 
-    subgraph "Stellar Network"
+    subgraph Smart Contract Layer
         WP[Weather Policy Contract]
         RP[Risk Pool Contract]
         PE[Payout Engine Contract]
         OC[Oracle Consumer Contract]
         GOV[Governance Contract]
-    end
-
-    subgraph Storage
-        PG[PostgreSQL]
-        RD[Redis Cache]
     end
 
     UI --> FW
@@ -45,42 +42,107 @@ graph TB
     CRON --> OM
     CRON --> CH
     CRON --> NP
-    CRON --> OC
+    CRON --> OA
 
-    API --> PG
-    API --> RD
-    API --> WP
+    OA --> API
+    OA --> OC
 
     OC --> PE
     PE --> RP
     WP --> PE
-
-    SMS --> API
 ```
 
-## Component Overview
+## Component Responsibility Table
 
-| Component | Repository | Technology | Purpose |
-|-----------|-----------|------------|---------|
-| Smart Contracts | safiguard-contracts | Rust, Soroban SDK | On-chain policy logic, risk pools, payouts |
-| Frontend | safiguard-frontend | React, TypeScript, Vite | User interface for policy management |
-| Backend | safiguard-backend | Node.js, Express, TypeScript | Oracle feeds, API, notifications |
-| SDK | safiguard-sdk | TypeScript, Python | Developer tools and CLI |
-| Documentation | safiguard-docs | Markdown, Mermaid | Project documentation |
+| Component | Responsibility / Role |
+|-----------|-----------------------|
+| **Weather Policy Contract** | Manages user policies, premium payments, and coverage logic. |
+| **Risk Pool Contract** | Holds aggregated liquidity for underwriting and dispatches funds upon valid claims. |
+| **Payout Engine Contract** | Calculates payout amounts based on severity logic and executes transfers from the risk pool. |
+| **Oracle Consumer Contract** | Receives, verifies, and stores verified weather data from off-chain oracle aggregators. |
+| **Governance Contract** | Facilitates decentralized decision-making for protocol parameters and upgrades. |
+| **Backend API** | Serves off-chain metadata, historical weather records, and user preferences. |
+| **Oracle Aggregator** | Pulls from external APIs, computes consensus (e.g., median), and submits to Soroban contracts. |
+| **Cron Workers** | Automates scheduled tasks, such as periodic weather data fetching and aggregation. |
+| **React Dashboard** | Provides the user interface for purchasing policies, viewing status, and managing accounts. |
 
-## Data Flow
+## Smart Contract Layer Overview
 
-1. **Policy Purchase**: User connects Freighter wallet, selects coverage type and region, pays premium
-2. **Oracle Feed**: Backend cron jobs fetch weather data every 6 hours from 3 sources
-3. **Data Aggregation**: Median values calculated from multiple oracle operators (2-of-3 consensus)
-4. **Trigger Evaluation**: Oracle data compared against policy trigger thresholds
-5. **Payout Processing**: Graduated payouts automatically processed through the payout engine
-6. **Notification**: SMS notifications sent to policyholders via Africa's Talking
+The on-chain core is built using Rust and the [Soroban SDK](https://soroban.stellar.org/docs). Each contract maintains a single responsibility to enable modularity and simplified upgrades. 
+- **Weather Policy**: Handles the lifecycle of a policy.
+- **Risk Pool**: Secures stablecoin deposits (e.g., USDC) and manages capital efficiency.
+- **Payout Engine**: Interacts with both the Policy and Oracle contracts to trigger [automated payments](./contracts.md).
+- **Oracle Consumer**: Validates operator signatures and enforces data recency.
+- **Governance**: Allows token holders to propose and vote on parameter changes.
 
-## Key Design Decisions
+For deeper details on contract architecture, see [contracts.md](./contracts.md).
 
-- **Parametric over Indemnity**: Removes claim adjustment delays; payouts are automatic
-- **Multi-Source Oracles**: Reduces single-point-of-failure risk with 3 data sources
-- **Graduated Payouts**: Fairer distribution based on severity rather than all-or-nothing
-- **On-Chain Governance**: Protocol parameters can be updated through decentralized voting
-- **Modular Contracts**: Each contract has a single responsibility for easier upgrades
+## Off-Chain Services Layer
+
+The off-chain backend architecture supports the on-chain operations by bridging external real-world data and user interfaces.
+- **Backend API**: A Node.js/Express service that processes complex queries not suited for on-chain execution.
+- **Oracle Aggregator**: A dedicated service that normalizes weather API responses.
+- **Cron Workers**: Periodic jobs ensuring constant data flow. 
+
+For more information, see [oracle.md](./oracle.md).
+
+## Frontend Application Layer
+
+A React-based dashboard targeting mobile-first users. It integrates with the Freighter wallet for Soroban contract invocations, displaying policy statuses, localized weather alerts, and claim histories seamlessly.
+
+## Data Flow Diagram
+
+```mermaid
+graph TD
+    A[Weather Event Occurs] --> B[External APIs: Open-Meteo, etc.]
+    B --> C[Off-Chain Cron Workers Fetch Data]
+    C --> D[Oracle Aggregator Computes Consensus]
+    D --> E[Submit TX to Oracle Consumer Contract]
+    E --> F[Payout Engine Evaluates Policy Triggers]
+    F -->|Threshold Met| G[Automated Payout Executed from Risk Pool]
+    F -->|Threshold Not Met| H[No Action Taken]
+```
+
+## Contract Interaction Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    participant OA as Oracle Aggregator
+    participant OC as Oracle Consumer
+    participant PE as Payout Engine
+    participant WP as Weather Policy
+    participant RP as Risk Pool
+    participant User as Policyholder
+
+    User->>WP: Purchase Policy (Premium)
+    WP->>RP: Route Premium to Pool
+    
+    loop Every 6 Hours
+        OA->>OC: Submit Weather Data
+        OC-->>OA: Ack Submission
+    end
+
+    OC->>PE: Trigger Evaluation Check
+    PE->>WP: Fetch Active Policies & Thresholds
+    WP-->>PE: Return Policy Details
+    
+    alt Weather Data >= Threshold
+        PE->>RP: Request Payout
+        RP->>User: Transfer Funds (USDC)
+    else Weather Data < Threshold
+        PE->>PE: End Evaluation (No Payout)
+    end
+```
+
+## Technology Stack Summary
+
+- **Smart Contracts**: Rust, Soroban SDK (v20.0.0+)
+- **Frontend**: React 18, TypeScript, Vite, Freighter Wallet API
+- **Backend**: Node.js (v18 LTS), Express, TypeScript
+- **Database**: PostgreSQL (relational state), Redis (caching)
+- **External Dependencies**: Open-Meteo API, CHIRPS, NASA POWER
+
+## Network and Deployment Topology
+
+- **Stellar Testnet**: Used for active development, integration testing, and QA. The entire contract suite and oracle aggregator point to Testnet RPC nodes.
+- **Stellar Mainnet**: The production environment where live value is transacted and official stablecoins (e.g., USDC) are utilized.
